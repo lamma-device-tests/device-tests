@@ -1,0 +1,46 @@
+name: ios1
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        default: 'macos-14'
+      urls:
+        default: 'https://u20.lamma-tasliya.pages.dev'
+jobs:
+  ios:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simulator Safari
+        env:
+          URLS: ${{ inputs.urls }}
+        run: |
+          mkdir -p out
+          printf '%s\n' "$URLS" > urls.txt
+          xcrun simctl list runtimes > out/runtimes.txt
+          python3 scripts/ios1.py 2>&1 | tee out/log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios1
+          path: out
+  publish:
+    needs: ios
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: res
+      - run: |
+          cd res
+          echo "run ${{ github.run_id }}" > README.txt
+          git init -q -b results-ios1
+          git config user.name results-bot
+          git config user.email results-bot@users.noreply.github.com
+          git add -A
+          git commit -qm "ios1 ${{ github.run_id }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" results-ios1
