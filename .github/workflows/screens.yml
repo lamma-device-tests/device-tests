@@ -1,0 +1,108 @@
+name: screens
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'URLs to open, one per line'
+        default: 'https://u20.lamma-tasliya.pages.dev'
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: iPhone simulator Safari
+        env:
+          URLS: ${{ inputs.urls }}
+        run: |
+          mkdir -p out
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; c=[x for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']]; p=[x for x in c if 'iPhone 1' in x['name'] and 'Pro' not in x['name'] and 'Plus' not in x['name']]; print((p or c)[-1]['udid'])")
+          xcrun simctl list devices available | grep "$UDID" > out/ios-device.txt || true
+          cat out/ios-device.txt
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force out/ios.mp4 &
+          REC=$!
+          sleep 3
+          i=0
+          while IFS= read -r u; do
+            [ -z "$u" ] && continue
+            i=$((i+1))
+            xcrun simctl openurl "$UDID" "$u"
+            sleep 15
+            xcrun simctl io "$UDID" screenshot "out/ios-$i.png"
+          done <<< "$URLS"
+          kill -INT $REC || true
+          sleep 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios
+          path: out
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Write script
+        env:
+          URLS: ${{ inputs.urls }}
+        run: |
+          mkdir -p out
+          printf '%s\n' "$URLS" > urls.txt
+          cat > run.sh <<'SH'
+          adb root || true
+          sleep 2
+          adb shell "echo 'chrome --no-first-run --disable-fre --no-default-browser-check' > /data/local/tmp/chrome-command-line; chmod 755 /data/local/tmp/chrome-command-line" || true
+          adb shell am set-debug-app --persistent com.android.chrome || true
+          adb shell getprop ro.product.model > out/android-device.txt
+          adb shell screenrecord --time-limit 170 /sdcard/android.mp4 &
+          sleep 2
+          i=0
+          while IFS= read -r u; do
+            [ -z "$u" ] && continue
+            i=$((i+1))
+            adb shell am start -a android.intent.action.VIEW -d "$u"
+            sleep 15
+            adb exec-out screencap -p > "out/android-$i.png"
+          done < urls.txt
+          adb shell pkill -INT screenrecord || true
+          sleep 4
+          adb pull /sdcard/android.mp4 out/android.mp4 || true
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android
+          path: out
+  publish:
+    needs: [ios, android]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: res
+      - name: Publish results branch
+        run: |
+          cd res
+          echo "run ${{ github.run_id }}" > README.txt
+          git init -q -b results
+          git config user.name results-bot
+          git config user.email results-bot@users.noreply.github.com
+          git add -A
+          git commit -qm "results run ${{ github.run_id }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" results
